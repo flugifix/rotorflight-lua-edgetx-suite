@@ -711,6 +711,108 @@ do
     table.concat(names, ","))
 end
 
+do
+  -- The same fall with the first fuel reading arriving while the warnings are held: the one-time
+  -- fuel callout waits for the hold to end (the load at 4.5 s) instead of being spoken during it.
+  local Audio = newAudio(6)
+  local events = { main_power_lost = true, voltage_alert = false, fuel_alerts = false, initial_fuel = true,
+    governor_state = false, arming_flags = false, model_announcement = false, pid_profile = false, rate_profile = false }
+  local owner = { preferences = { audio_events = events },
+    state = { armed = false, armedSeen = true, current = 0, bec_voltage = 8.1, batteryCellCount = 6, profile = 1,
+      rateProfile = 1, voltage = 22.2 }, audioState = { initialized = true } }
+  local heldAt, firstAt, calloutN = nil, nil, 0
+  local t = 0
+  while t <= 30 do
+    local v, fuel, cur, seen
+    if t < 3 then v, fuel, cur, seen = 22.2, nil, 0, false
+    elseif t < 4.5 then v, fuel, cur, seen = q(22.2 - (t - 3) * 0.6), (t >= 4.0) and 40 or nil, 0, t >= 4.0
+    else v, fuel, cur, seen = 21.3, 40, 30, true end
+    owner.state.voltage, owner.state.current = v, cur
+    owner.state.fuel, owner.state.fuelTelemetrySeen = fuel, seen
+    tick = math.floor(t * 100 + 0.5)
+    local before = #played
+    Audio.process(owner)
+    if owner.audioState.batteryWarningsHeld == true and heldAt == nil then heldAt = t end
+    for i = before + 1, #played do
+      if string.match(played[i], "battery%.wav$") then
+        calloutN = calloutN + 1
+        if firstAt == nil then firstAt = t end
+      end
+    end
+    t = t + 0.25
+  end
+  check("the first fuel callout waits while the warnings are held, and is made once the hold ends",
+    heldAt ~= nil and heldAt <= 4.0 and firstAt ~= nil and firstAt >= 4.5 and calloutN == 1,
+    "held at " .. tostring(heldAt) .. ", callout at " .. tostring(firstAt) .. ", made " .. calloutN .. " time(s)")
+end
+
+do
+  -- A per-cell loss, the pack reading above its line while a cooldown puts the return off by a
+  -- pass, then back below it with the guessed count dropped to 3: the line of the episode still
+  -- decides, so no Main power back at 11.8 V.
+  local Audio = newAudio(nil)
+  local played0 = #played
+  local owner = { preferences = { audio_events = { main_power_lost = true, voltage_alert = false, fuel_alerts = false,
+      governor_state = false, arming_flags = false, model_announcement = false, pid_profile = false, rate_profile = false } },
+    state = { armed = false, armedSeen = true, current = 30, bec_voltage = 8.1, batteryCellCount = 6, profile = 1, rateProfile = 1 },
+    audioState = { initialized = true } }
+  local t = 0
+  while t <= 30 do
+    local v = (t < 3) and 22.2 or 11.8
+    if t >= 15.25 then owner.state.batteryCellCount = 3 end
+    tick = math.floor(t * 100 + 0.5)
+    if t >= 15 and t < 15.25 then
+      v = 12.2
+      -- Another announcement has just been made: the return is refused by the cooldown for this
+      -- pass only.
+      owner.audioState.nextAllowedAt = t + 0.1
+    end
+    owner.state.voltage = v
+    Audio.process(owner)
+    t = t + 0.25
+  end
+  local lostN, backN = 0, 0
+  for i = played0 + 1, #played do
+    if string.match(played[i], "mainpowerok%.wav$") then backN = backN + 1
+    elseif string.match(played[i], "mainpower%.wav$") then lostN = lostN + 1 end
+  end
+  check("a return put off by the cooldown keeps the episode's line: no Main power back below it",
+    lostN >= 1 and backN == 0, "mainpower " .. lostN .. ", mainpowerok " .. backN)
+end
+
+do
+  -- A per-cell loss announced on 6S, then Main Power Lost switched off and a 3S pack fitted while
+  -- the backup keeps the model connected: the old episode's 12 V line must not call the 3S pack
+  -- lost at 11.8 V under load.
+  local Audio = newAudio(nil)
+  local events = { main_power_lost = true, voltage_alert = false, fuel_alerts = false, governor_state = false,
+    arming_flags = false, model_announcement = false, pid_profile = false, rate_profile = false }
+  local owner = { preferences = { audio_events = events },
+    state = { armed = false, armedSeen = true, current = 0, bec_voltage = 8.1, batteryCellCount = 6, profile = 1, rateProfile = 1 },
+    audioState = { initialized = true } }
+  local played0 = #played
+  local t = 0
+  while t <= 30 do
+    local v, cur = 22.2, 0
+    if t >= 3 and t < 10 then v = 11.8 end
+    if t >= 8 then events.main_power_lost = false end
+    if t >= 10 then owner.state.batteryCellCount = 3; v = (t < 15) and 12.6 or 11.8; cur = (t < 15) and 0 or 20 end
+    owner.state.voltage, owner.state.current = v, cur
+    tick = math.floor(t * 100 + 0.5)
+    Audio.process(owner)
+    -- The dashboard asks on every read whatever the switch says, with the same audio state.
+    Audio.mainPowerLost(owner.state, owner.audioState)
+    t = t + 0.25
+  end
+  local lostN = 0
+  for i = played0 + 1, #played do
+    if string.match(played[i], "mainpower%.wav$") then lostN = lostN + 1 end
+  end
+  local lost = Audio.mainPowerLost(owner.state, owner.audioState)
+  check("switched off after an announced loss, the old return line does not call a new smaller pack lost",
+    lostN >= 1 and lost == false, "mainpower " .. lostN .. ", lost " .. tostring(lost) .. ", reason " .. tostring(owner.audioState.mainPower and owner.audioState.mainPower.reason) .. ", line " .. tostring(owner.audioState.mainPower and owner.audioState.mainPower.backLine) .. ", active " .. tostring(owner.audioState.mainPowerLostActive))
+end
+
 -- ---------------------------------------------------------------------------
 print("can-fail")
 -- ---------------------------------------------------------------------------

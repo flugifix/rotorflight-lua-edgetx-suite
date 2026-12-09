@@ -1771,7 +1771,9 @@ function Audio.mainPowerLost(state, memo)
       falling = mp.fallSince ~= nil
     end
   end
-  if mp.backLine ~= nil and voltage > mp.backLine then mp.backLine = nil end
+  -- Above its line the episode's line has done its job, unless the return is still to be announced:
+  -- a cooldown can put that off by a pass, and the announcement clears the line itself.
+  if mp.backLine ~= nil and voltage > mp.backLine and memo.mainPowerLostActive ~= true then mp.backLine = nil end
   mp.lost = lost
   mp.falling = falling
   mp.reason = reason
@@ -1815,6 +1817,10 @@ end
 -- announced rather than what is true.
 local function announceMainPowerEvent(self, events, opts, fcQuiet)
   if not prefEnabled(events, "main_power_lost", false) then
+    -- Switched off, nothing is waiting to be announced: a loss announced before stops counting as
+    -- one, so its return line does not outlive it (Audio.mainPowerLost keeps that line only while
+    -- the return is still to be announced).
+    if self.audioState then self.audioState.mainPowerLostActive = false end
     return
   end
 
@@ -3353,7 +3359,9 @@ function Audio.process(self, opts)
         audioState.seedInitialFuel = nil
         audioState.initialFuelAnnounced = true
         audioState.fuelDeferUntil = nil
-      elseif type(fuel) == "number" then
+      -- Held as well while the battery warnings are (the pack falling away or gone): the first fuel
+      -- reading of such a pack is no news to announce, and the callout is made once the hold ends.
+      elseif type(fuel) == "number" and not batteryHeld then
         local now = nowSeconds()
         if not audioState.fuelDeferUntil then
           local stabilizeDelay = 1.5
